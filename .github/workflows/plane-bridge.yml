@@ -1,0 +1,45 @@
+name: Plane bridge
+
+# Mirrors GitHub issues, comments and pull requests into the Plane project
+# Groots (GROOTS) at plane.rce-studio.com.
+# Script: .github/plane-bridge/plane_bridge.py
+
+on:
+  issues:
+    types: [opened, edited, closed, reopened]
+  issue_comment:
+    types: [created]
+  pull_request:
+    types: [opened, reopened, ready_for_review, edited, closed]
+  workflow_dispatch: # run by hand to import every open issue
+
+permissions:
+  contents: read
+  issues: read
+  pull-requests: read
+
+concurrency:
+  group: plane-bridge-${{ github.event.issue.number || github.event.pull_request.number || 'backfill' }}
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/plane-bridge
+          sparse-checkout-cone-mode: false
+
+      - name: Sync to Plane
+        env:
+          PLANE_URL: https://plane.rce-studio.com
+          PLANE_WORKSPACE: rce-studio
+          PLANE_PROJECT_ID: 29cf5bdf-aeca-48d6-a77a-7377b61e547b
+          PLANE_MULTI_REPO: "false"
+          PLANE_API_KEY: ${{ secrets.PLANE_API_KEY }}
+          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 .github/plane-bridge/plane_bridge.py
