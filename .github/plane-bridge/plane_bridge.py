@@ -110,6 +110,23 @@ class Plane:
             self._states = sorted(states, key=lambda s: s.get("sequence", 0))
         return self._states
 
+    @property
+    def labels(self):
+        """Plane label name (lower-case) -> id."""
+        if getattr(self, "_labels", None) is None:
+            _, data = self.request("GET", self.proj("/labels/"))
+            items = data.get("results", data) if isinstance(data, dict) else data
+            self._labels = {l["name"].strip().lower(): l["id"] for l in items}
+        return self._labels
+
+    def label_ids(self, github_labels):
+        ids = []
+        for gh in github_labels:
+            name = LABEL_MAP.get(gh.strip().lower(), gh.strip().lower())
+            if name in self.labels and self.labels[name] not in ids:
+                ids.append(self.labels[name])
+        return ids
+
     def state_for(self, group):
         """First state of a state group; for 'unstarted' prefer the default."""
         if group == "unstarted":
@@ -149,7 +166,7 @@ class Plane:
         )
         return data if status == 200 and data.get("id") else None
 
-    def create(self, external_id, name, description_html, state=None):
+    def create(self, external_id, name, description_html, state=None, **extra):
         body = {
             "name": name[:255],
             "description_html": description_html,
@@ -158,6 +175,7 @@ class Plane:
         }
         if state:
             body["state"] = state
+        body.update({k: v for k, v in extra.items() if v})
         status, data = self.request("POST", self.proj("/issues/"), body, ok=(200, 201, 409))
         if status == 409:  # already exists: Plane answers with its id
             return self.get(data["id"]), False
@@ -199,16 +217,91 @@ class Plane:
         return status != 409
 
 
+# GitHub label (lower-case) -> Plane label (lower-case)
+LABEL_MAP = {
+    "user story": "user story", "story": "user story", "user-story": "user story",
+    "task": "task",
+    "bug": "bug",
+}
+
+
 # -- Formatting -----------------------------------------------------------
+def _inline(text):
+    text = html.escape(text)
+    text = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", text)
+    text = re.sub(r"`([^`]+)`", r"<code>\1</code>", text)
+    return text
+
+
 def md_to_html(text):
-    """Keep GitHub markdown readable in Plane without a markdown library."""
-    text = (text or "").strip()
+    """Enough markdown for GitHub issue forms: headings, lists, checkboxes, code."""
+    text = (text or "").replace("\r\n", "\n").strip()
     if not text:
         return ""
-    paragraphs = re.split(r"\n\s*\n", text)
-    return "".join(
-        "<p>" + html.escape(p).replace("\n", "<br>") + "</p>" for p in paragraphs
-    )
+    blocks = re.split(r"\n\s*\n", text)
+    # Issue forms render empty optional fields as "### Field\n\n_No response_": drop both.
+    kept = []
+    for b in blocks:
+        if b.strip() == "_No response_":
+            if kept and kept[-1].lstrip().startswith("#"):
+                kept.pop()
+            continue
+        kept.append(b)
+    out, in_code = [], False
+    for b in kept:
+        lines = b.split("\n")
+        if b.lstrip().startswith("```") or in_code:
+            body = [l for l in lines if not l.strip().startswith("```")]
+            out.append("<pre><code>" + html.escape("\n".join(body)) + "</code></pre>")
+            continue
+        m = re.match(r"^(#{1,6})\s+(.*)$", lines[0])
+        if m and len(lines) == 1:
+            level = min(len(m.group(1)) + 1, 6) if len(m.group(1)) < 3 else 3
+            out.append(f"<h{level}>{_inline(m.group(2))}</h{level}>")
+            continue
+        if all(re.match(r"^\s*([-*]|\d+\.)\s", l) for l in lines if l.strip()):
+            ordered = re.match(r"^\s*\d+\.", lines[0]) is not None
+            items = []
+            for l in lines:
+                if not l.strip():
+                    continue
+                item = re.sub(r"^\s*([-*]|\d+\.)\s+", "", l)
+                box = re.match(r"^\[([ xX])\]\s*(.*)$", item)
+                if box:
+                    item = ("☑ " if box.group(1).lower() == "x" else "☐ ") + box.group(2)
+                items.append(f"<li>{_inline(item)}</li>")
+            tag = "ol" if ordered else "ul"
+            out.append(f"<{tag}>{''.join(items)}</{tag}>")
+            continue
+        out.append("<p>" + "<br>".join(_inline(l) for l in lines) + "</p>")
+    return "".join(out)
+
+
+PARENT_RE = re.compile(r"^#{1,6}\s*Parent story\s*\n+\s*(\S+)", re.I | re.M)
+
+
+def parent_ref(issue):
+    """'#12', '12' or 'KIRTASH-12' from the Task form's Parent story field."""
+    m = PARENT_RE.search((issue.get("body") or "").replace("\r\n", "\n"))
+    if not m or m.group(1) == "_No":
+        return None
+    return m.group(1)
+
+
+def resolve_parent(plane, issue, repo):
+    ref = parent_ref(issue)
+    if not ref:
+        return None
+    m = re.fullmatch(r"#?(\d+)", ref)
+    if m:
+        item = plane.find_by_external(issue_external_id(repo, m.group(1)))
+    else:
+        m = re.fullmatch(rf"{re.escape(plane.identifier)}-(\d+)", ref, re.I)
+        item = plane.find_by_key(m.group(1)) if m else None
+    if not item:
+        print(f"  ! parent story {ref} not found in Plane; left unlinked")
+        return None
+    return item["id"]
 
 
 def issue_description(issue, repo):
@@ -225,7 +318,8 @@ def issue_external_id(repo, number):
 
 
 def issue_title(issue, multi_repo):
-    title = issue["title"]
+    # The form's "[Story] / [Task] / [Bug]" prefix is redundant in Plane, where it's a label.
+    title = re.sub(r"^\s*\[(story|user story|task|bug)\]\s*", "", issue["title"], flags=re.I) or issue["title"]
     return f"[{os.environ['GITHUB_REPOSITORY'].split('/')[1]}] {title}" if multi_repo else title
 
 
@@ -236,7 +330,10 @@ def ensure_issue(plane, issue, repo, multi_repo):
     if item:
         return item, False
     state = plane.state_for("completed") if issue.get("state") == "closed" else None
-    item, created = plane.create(ext, issue_title(issue, multi_repo), issue_description(issue, repo), state)
+    labels = plane.label_ids(l["name"] for l in issue.get("labels", []))
+    parent = resolve_parent(plane, issue, repo)
+    item, created = plane.create(ext, issue_title(issue, multi_repo), issue_description(issue, repo),
+                                 state, labels=labels, parent=parent)
     if created:
         plane.add_link(item["id"], f"GitHub {repo}#{issue['number']}", issue["html_url"])
     return item, created
@@ -249,8 +346,16 @@ def handle_issue(plane, event, repo, multi_repo):
     if created:
         print(f"Created {key} for {repo}#{issue['number']}")
     if action == "edited" and not created:
-        plane.update(item["id"], name=issue_title(issue, multi_repo)[:255],
-                     description_html=issue_description(issue, repo))
+        fields = {"name": issue_title(issue, multi_repo)[:255],
+                  "description_html": issue_description(issue, repo)}
+        labels = plane.label_ids(l["name"] for l in issue.get("labels", []))
+        current = item.get("labels") or []
+        if any(l not in current for l in labels):
+            fields["labels"] = list(dict.fromkeys(list(current) + labels))
+        parent = resolve_parent(plane, issue, repo)
+        if parent and parent != item.get("parent"):
+            fields["parent"] = parent
+        plane.update(item["id"], **fields)
         print(f"Updated {key}")
     elif action == "closed":
         group = "cancelled" if issue.get("state_reason") == "not_planned" else "completed"
