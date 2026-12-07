@@ -83,9 +83,11 @@ class Plane:
             # Non-JSON usually means Cloudflare Access served its login page
             # (urllib follows the redirect, so it can even arrive as HTTP 200).
             hint = ""
-            if ctype or status in (302, 403):
+            if ctype:
                 hint = (" (looks like Cloudflare Access blocked the call: check the service"
                         " token secrets and that the Access app has a Service Auth policy)")
+            elif status in (401, 403):
+                hint = " (Plane rejected the PLANE_API_KEY secret)"
             raise RuntimeError(f"{method} {path} -> HTTP {status}{hint}: {payload or ctype}")
         return status, payload
 
