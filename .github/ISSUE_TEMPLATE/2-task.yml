@@ -1,0 +1,29 @@
+name: Task
+description: A concrete piece of work, usually part of a user story.
+title: "[Task] "
+labels: ["task"]
+body:
+  - type: input
+    id: parent
+    attributes:
+      label: Parent story
+      description: Issue number of the user story this belongs to (e.g. #12). Leave empty for a standalone task.
+      placeholder: "#12"
+  - type: textarea
+    id: work
+    attributes:
+      label: What needs doing
+    validations:
+      required: true
+  - type: textarea
+    id: done
+    attributes:
+      label: Done when
+      value: |
+        - [ ] 
+    validations:
+      required: true
+  - type: textarea
+    id: notes
+    attributes:
+      label: Notes
