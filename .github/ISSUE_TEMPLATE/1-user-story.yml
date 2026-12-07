@@ -1,0 +1,40 @@
+name: User story
+description: A goal from the user's point of view. Break it into Task issues.
+title: "[Story] "
+labels: ["user story"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        A story says **who** wants **what** and **why**. Once it's written, open one **Task** issue per piece of work and put this story's number in its *Parent story* field. In Plane the tasks appear as sub-work-items of this story.
+  - type: textarea
+    id: story
+    attributes:
+      label: Story
+      description: As a … I want … so that …
+      value: |
+        As a 
+        I want 
+        so that 
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance criteria
+      description: How we'll know it's done. One checkable line each.
+      value: |
+        - [ ] 
+    validations:
+      required: true
+  - type: textarea
+    id: tasks
+    attributes:
+      label: Task breakdown
+      description: Rough list of the tasks this splits into. Turn each into a Task issue.
+      value: |
+        - [ ] 
+  - type: textarea
+    id: notes
+    attributes:
+      label: Notes, designs, links
